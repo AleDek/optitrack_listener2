@@ -21,7 +21,7 @@ find_package(nav_msgs REQUIRED)
 find_package(px4_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
-find_package(px4_ros_com REQUIRED)
+find_package(eigen3_cmake_module REQUIRED)
 find_package(Eigen3 REQUIRED)
 
 include_directories(
@@ -46,7 +46,7 @@ ament_target_dependencies(
   "px4_msgs"
   "tf2"
   "tf2_ros"
-  "px4_ros_com"
+  "Eigen3"
 )
 install(TARGETS optitrack_listener
   DESTINATION lib/${PROJECT_NAME})
@@ -69,7 +69,7 @@ ament_target_dependencies(
   "px4_msgs"
   "tf2"
   "tf2_ros"
-  "px4_ros_com"
+  "Eigen3"
 )
 target_link_libraries(mocap2_driver ${LIBNATNET_SDK_LIBRARY})
 install(TARGETS mocap2_driver
