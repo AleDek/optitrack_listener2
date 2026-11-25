@@ -29,9 +29,14 @@ def generate_launch_description():
                     'server_command_port': 1510,
                     'server_data_port': 1511,
 
+                    'rigid_body_stream_id': 0,
+                    
                     'odom_frame_id': "optitrack_link",
                     'map_frame_id': "optitrack_odom",
                     'publish_tf': False,
+
+                    'publish_pose': True, # True: PoseStamped su /optitrack/pose (sul drone pose_to_odom la riconverte), False: Odometry su /optitrack/odometry
+                    'publish_rate': 50.0, # Hz, 0 = ogni frame OptiTrack
                 }
             ]
         )

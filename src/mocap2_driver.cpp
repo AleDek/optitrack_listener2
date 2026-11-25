@@ -18,8 +18,6 @@
 #include "rclcpp/node_interfaces/node_logging.hpp"
 
 #include "tf2/exceptions.h"
-#include "tf2_ros/transform_listener.h"
-#include "tf2_ros/buffer.h"
 #include "tf2/LinearMath/Quaternion.h"
 #include "tf2_ros/transform_broadcaster.h"
 
@@ -47,15 +45,18 @@ sFrameOfMocapData latest_data;
 sRigidBodyData latest_body_frame_data;
 
 rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr ot_odom_pub_;
+rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr ot_pose_pub_;
 
 std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
-std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
-std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 
 //params
+int rigid_body_stream_id_;
 std::string odom_frame_id_;  //TODO
 std::string map_frame_id_;
 bool publish_tf_;
+bool publish_pose_;     // true: PoseStamped su /optitrack/pose, false: Odometry su /optitrack/odometry
+double publish_rate_;   // Hz, 0 = ogni frame
+rclcpp::Time next_pub_time_{0, 0, RCL_ROS_TIME};
 
 std::string connection_type_;
 std::string server_address_;
@@ -76,10 +77,14 @@ public:
         declare_parameter<uint16_t>("server_command_port", 0);
         declare_parameter<uint16_t>("server_data_port", 0);
 
+        declare_parameter<int>("rigid_body_stream_id", 0);
+
         declare_parameter<std::string>("odom_frame_id", "ot_odom"); 
         declare_parameter<std::string>("map_frame_id", "map"); 
         declare_parameter<bool>("publish_tf", true);
-      
+        declare_parameter<bool>("publish_pose", false);
+        declare_parameter<double>("publish_rate", 0.0);
+
         get_parameter<std::string>("connection_type", connection_type_);
         get_parameter<std::string>("server_address", server_address_);
         get_parameter<std::string>("local_address", local_address_);
@@ -87,18 +92,26 @@ public:
         get_parameter<uint16_t>("server_command_port", server_command_port_);
         get_parameter<uint16_t>("server_data_port", server_data_port_);
 
+        rigid_body_stream_id_ = get_parameter("rigid_body_stream_id").as_int();
+
         odom_frame_id_ = get_parameter("odom_frame_id").as_string();
         map_frame_id_ = get_parameter("map_frame_id").as_string();
         publish_tf_ = get_parameter("publish_tf").as_bool();
+        publish_pose_ = get_parameter("publish_pose").as_bool();
+        publish_rate_ = get_parameter("publish_rate").as_double();
 
         rmw_qos_profile_t qos_profile = rmw_qos_profile_sensor_data;
         auto qos = rclcpp::QoS(rclcpp::QoSInitialization(qos_profile.history, 5), qos_profile);
 
-        ot_odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/optitrack/odometry", qos);
+        if(publish_pose_){
+            ot_pose_pub_ = this->create_publisher<geometry_msgs::msg::PoseStamped>("/optitrack/pose", qos);
+        }
+        else{
+            ot_odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/optitrack/odometry", qos);
+        }
 
         tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
-        tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
-        tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+        // niente TransformListener: non serve e farebbe arrivare tutto /tf dal drone via radio
 
 
         client = new NatNetClient();
@@ -168,6 +181,23 @@ public:
     void process_frame(sFrameOfMocapData * data)
     {
         frame_number_++;
+
+        // limita la frequenza di pubblicazione (la radio verso il drone ha poca banda).
+        // Si pubblica al primo frame dopo l'istante programmato e l'istante avanza di un periodo:
+        // la media resta publish_rate_ anche se i frame OptiTrack non sono multipli del periodo
+        // (con "tempo dall'ultima pubblicazione" a 120 Hz di frame si otteneva 40 Hz invece di 50)
+        if(publish_rate_ > 0.0){
+            rclcpp::Time t_now = now();
+            if(t_now < next_pub_time_){
+                return;
+            }
+            rclcpp::Duration period = rclcpp::Duration::from_seconds(1.0 / publish_rate_);
+            next_pub_time_ += period;
+            if(next_pub_time_ < t_now){   // primo frame o frame mancanti: riparte da ora
+                next_pub_time_ = t_now + period;
+            }
+        }
+
         rclcpp::Duration frame_delay = rclcpp::Duration(get_optitrack_system_latency(data));
 
         nav_msgs::msg::Odometry ros_odom;
@@ -176,9 +206,10 @@ public:
         ros_odom.header.frame_id = map_frame_id_;
         ros_odom.child_frame_id = odom_frame_id_;   
 
-        int id_to_pub = 0;
+        // int id_to_pub = 0;
+        int id_to_pub = rigid_body_stream_id_;
 
-        if(data->nRigidBodies > 0){
+        if(id_to_pub < data->nRigidBodies){
             // RCLCPP_INFO(this->get_logger(), "got %d bodies",data->nRigidBodies );
 
             ros_odom.pose.pose.position.x = data->RigidBodies[id_to_pub].x;
@@ -189,7 +220,15 @@ public:
             ros_odom.pose.pose.orientation.z = data->RigidBodies[id_to_pub].qz;
             ros_odom.pose.pose.orientation.w = data->RigidBodies[id_to_pub].qw;
 
-            ot_odom_pub_->publish(ros_odom);
+            if(publish_pose_){
+                geometry_msgs::msg::PoseStamped ros_pose;
+                ros_pose.header = ros_odom.header;
+                ros_pose.pose = ros_odom.pose.pose;
+                ot_pose_pub_->publish(ros_pose);
+            }
+            else{
+                ot_odom_pub_->publish(ros_odom);
+            }
 
             if(publish_tf_){
             geometry_msgs::msg::TransformStamped tf_odom;
